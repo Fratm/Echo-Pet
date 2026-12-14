@@ -46,7 +46,7 @@ impl Tool {
     }
     fn hint(self) -> &'static str {
         match self {
-            Tool::Draw => "Left-drag paints the brush character. Right-click picks up a character + color.",
+            Tool::Draw => "Left-drag paints the brush character. Right-drag erases. Middle-click or Shift+right-click picks up a character + color.",
             Tool::Type => "Click to place the cursor, then type. Ctrl+1-8 / Alt+1-8 change color, Ctrl+9/0 = RVS on/off.",
             Tool::Color => "Left-drag recolors cells without changing the characters.",
             Tool::Fill => "Click to flood-fill an area of identical cells with the brush.",
@@ -110,6 +110,8 @@ pub struct EditorApp {
     clip: Option<Clip>,
     stroke_active: bool,
     last_paint: Option<(usize, usize)>,
+    erase_active: bool,
+    last_erase: Option<(usize, usize)>,
     hover: Option<(usize, usize)>,
 
     zoom: f32,
@@ -165,6 +167,8 @@ impl EditorApp {
             clip: None,
             stroke_active: false,
             last_paint: None,
+            erase_active: false,
+            last_erase: None,
             hover: None,
             zoom: 3.0,
             grid: true,
@@ -536,6 +540,33 @@ impl EditorApp {
         if cur != new {
             self.screen.set(x, y, new);
             self.changed();
+        }
+    }
+
+    /// Erase one cell to a plain space (its color is kept, as on the C64).
+    fn erase(&mut self, x: usize, y: usize) {
+        let cur = self.screen.get(x, y);
+        if !cur.is_blank() {
+            self.screen.set(x, y, Cell::blank(cur.color));
+            self.changed();
+        }
+    }
+
+    /// Paint or erase every cell on the line from `from` to `to`, so fast
+    /// mouse moves don't leave gaps.
+    fn stroke_line(&mut self, from: (usize, usize), to: (usize, usize), erase: bool) {
+        let (lx, ly) = (from.0 as f32, from.1 as f32);
+        let (x, y) = (to.0 as f32, to.1 as f32);
+        let steps = (x - lx).abs().max((y - ly).abs()) as i32;
+        for s in 1..=steps.max(1) {
+            let t = s as f32 / steps.max(1) as f32;
+            let ix = (lx + (x - lx) * t).round() as usize;
+            let iy = (ly + (y - ly) * t).round() as usize;
+            if erase {
+                self.erase(ix, iy);
+            } else {
+                self.paint(ix, iy);
+            }
         }
     }
 
@@ -1122,11 +1153,14 @@ impl EditorApp {
                 };
                 self.hover = resp.hover_pos().and_then(|p| to_cell(p, false));
 
-                let (pressed, down, sec_pressed, pos) = ui.input(|i| {
+                let (pressed, down, sec_pressed, sec_down, mid_pressed, shift, pos) = ui.input(|i| {
                     (
                         i.pointer.primary_pressed(),
                         i.pointer.primary_down(),
                         i.pointer.secondary_pressed(),
+                        i.pointer.secondary_down(),
+                        i.pointer.button_pressed(egui::PointerButton::Middle),
+                        i.modifiers.shift,
                         i.pointer.interact_pos(),
                     )
                 });
@@ -1155,14 +1189,8 @@ impl EditorApp {
                         match self.tool {
                             Tool::Draw | Tool::Color if self.last_paint != Some((x, y)) => {
                                 // fill gaps when the mouse moves fast
-                                if let Some((lx, ly)) = self.last_paint {
-                                    let steps = (x as i32 - lx as i32).abs().max((y as i32 - ly as i32).abs());
-                                    for s in 1..=steps {
-                                        let t = s as f32 / steps as f32;
-                                        let ix = (lx as f32 + (x as f32 - lx as f32) * t).round() as usize;
-                                        let iy = (ly as f32 + (y as f32 - ly as f32) * t).round() as usize;
-                                        self.paint(ix, iy);
-                                    }
+                                if let Some(last) = self.last_paint {
+                                    self.stroke_line(last, (x, y), false);
                                 } else {
                                     self.paint(x, y);
                                 }
@@ -1181,10 +1209,33 @@ impl EditorApp {
                     self.stroke_active = false;
                     self.last_paint = None;
                 }
-                if sec_pressed && resp.hovered() {
+                // Middle-click or Shift+right-click: pick up character + color.
+                // Right-click / right-drag: erase (any tool).
+                if (mid_pressed || (sec_pressed && shift)) && resp.hovered() && self.pending.is_none() {
                     if let Some((x, y)) = self.hover {
                         self.pick(x, y);
                     }
+                } else if sec_pressed && !self.stroke_active && resp.hovered() && self.pending.is_none() {
+                    if let Some((x, y)) = pos.and_then(|p| to_cell(p, false)) {
+                        self.push_undo();
+                        self.typing_burst = false;
+                        self.erase_active = true;
+                        self.erase(x, y);
+                        self.last_erase = Some((x, y));
+                    }
+                }
+                if self.erase_active && sec_down {
+                    if let Some(cell) = pos.and_then(|p| to_cell(p, true)) {
+                        if self.last_erase != Some(cell) {
+                            let from = self.last_erase.unwrap_or(cell);
+                            self.stroke_line(from, cell, true);
+                            self.last_erase = Some(cell);
+                        }
+                    }
+                }
+                if !sec_down {
+                    self.erase_active = false;
+                    self.last_erase = None;
                 }
 
                 // ---- draw
@@ -1323,7 +1374,8 @@ impl EditorApp {
                         ("Ctrl+1 … Ctrl+8", "Colors 1-8 (black … yellow), like CTRL on a C64"),
                         ("Alt+1 … Alt+8", "Colors 9-16 (orange … light grey), like C= on a C64"),
                         ("Ctrl+9 / Ctrl+0", "Reverse on / off"),
-                        ("Right-click", "Pick up character, color and reverse from the screen"),
+                        ("Right-click / right-drag", "Erase (works in every tool)"),
+                        ("Middle-click / Shift+right-click", "Pick up character, color and reverse from the screen"),
                         ("Arrows", "Move the cursor"),
                         ("Space (Draw tool)", "Stamp the brush at the cursor and move right"),
                         ("Enter / Backspace / Del / Ins", "Text editing in the Type tool"),

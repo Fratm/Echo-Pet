@@ -25,7 +25,8 @@ the XDG desktop portal, which Fedora Workstation already ships.
 | Select (F6) | Rectangle select. Ctrl+C/X/V, Del clears it, Edit > Fill fills it. |
 
 - **Ctrl+1…8 / Alt+1…8** pick colors (the CTRL and C= rows of a C64).
-- **Ctrl+9 / Ctrl+0** turn RVS on/off. **Right-click** picks up a cell's character, color and reverse.
+- **Ctrl+9 / Ctrl+0** turn RVS on/off.
+- **Right-click / right-drag** erases, in any tool. **Middle-click** or **Shift+right-click** picks up a cell's character, color and reverse.
 - Pasting text from another program types it in. Pasting cells copied in the editor keeps colors.
 - The canvas is 40 columns, 1–1000 rows. The yellow lines mark each 25-row C64 screen.
 - **Upper/Graphics vs Lower/Upper** is a whole-screen setting, the same as on a real C64.
